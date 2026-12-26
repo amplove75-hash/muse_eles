@@ -93,6 +93,10 @@ input.code-input{font-size:1.7rem;letter-spacing:.35em;text-align:center;font-we
 .cam-placeholder .cam-icon{font-size:3.4rem}
 .cam-foot{padding:16px;background:var(--surface);border-top:2.5px solid var(--line);text-align:center}
 .privacy{color:var(--dim);font-size:.95rem;text-align:center;margin-top:12px}
+.face-status{margin-top:18px;background:var(--sky);border:2.5px solid var(--line);border-radius:20px;padding:16px 18px;text-align:center}
+.face-status .now{font-size:1.35rem;font-weight:800}
+.face-status .hold{height:24px;border:2.5px solid var(--line);border-radius:999px;background:#fff;overflow:hidden;margin-top:12px}
+.face-status .hold>div{height:100%;width:0%;background:#7fbf6a;transition:width .1s linear}
 .feedback{min-height:64px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:1.3rem;font-weight:800;margin-top:18px;padding:10px 16px;border-radius:18px}
 .feedback.good{background:var(--mint);border:2.5px solid var(--line)}
 .feedback.try{background:var(--butter);border:2.5px solid var(--line)}
@@ -168,7 +172,7 @@ var GROUPS = [
   {kind:"reinforcement", title:"강화학습", tagline:"해 보고, 칭찬받으며 더 잘하기", explain:"직접 해 보고 칭찬(별)을 받으면서 조금씩 더 잘하게 되는 방법이에요.", tint:"#eaf4fa", badge:"#bcd9ea"}
 ];
 var GAMES = [
-  {key:"face", title:"표정 놀이", desc:"얼굴 표정을 보고 똑같이 따라 해요. 정답 표정과 비교해 봐요.", learning:"supervised", cam:true, alt:"웃는 얼굴과 놀란 얼굴이 종이 오리기 그림으로 그려져 있어요"},
+  {key:"face", title:"표정 놀이", desc:"카메라가 얼굴을 찾아 표정을 알아봐요. 목표 표정을 따라 해 봐요.", learning:"supervised", cam:true, alt:"웃는 얼굴과 놀란 얼굴이 종이 오리기 그림으로 그려져 있어요"},
   {key:"finger", title:"손가락 놀이", desc:"숫자를 보고 손가락을 그만큼 펴요. 하나씩 세며 맞춰 봐요.", learning:"supervised", cam:true, alt:"손가락을 활짝 편 손 그림이에요"},
   {key:"speak", title:"말하기 놀이", desc:"그림 낱말을 소리 내어 따라 말해요. 바르게 말하면 칭찬받아요.", learning:"supervised", mic:true, alt:"말풍선과 마이크 그림이에요"},
   {key:"color", title:"색깔 찾기", desc:"알려 준 색깔을 주변에서 찾아요. 카메라나 손가락으로 골라요.", learning:"supervised", cam:true, alt:"무지개와 색깔 동그라미 그림이에요"},
@@ -338,6 +342,7 @@ function speak(text){
 /* ---------- 카메라 (버튼을 눌렀을 때만 권한 요청) ---------- */
 var camStream=null, camState="idle", camError="";
 function stopCamera(){
+  stopFaceDetection();
   if(camStream){ camStream.getTracks().forEach(function(t){ t.stop(); }); camStream=null; }
   if(camState==="on"||camState==="asking") camState="idle";
 }
@@ -383,9 +388,147 @@ function startCamera(){
     var v=document.getElementById("cam-video");
     if(v){ v.srcObject=stream; var p=v.play(); if(p&&p.catch) p.catch(function(){}); }
     if(game && game.key==="starcatch") startStarMotion();
+    if(game && game.key==="face") startFaceDetection();
   }).catch(function(err){
     camState="error"; camError=mediaErrorText(err,"cam"); render();
   });
+}
+
+/* ---------- 표정 인식 (MediaPipe Face Landmarker, 기기 안에서만) ----------
+   카메라 영상은 브라우저 안에서만 분석하고 서버로 보내지 않습니다.
+   모델 파일만 CDN에서 내려받습니다. 불러오지 못하면 카드 누르기로 놀 수 있어요. */
+var faceLandmarker=null, faceModelPromise=null, faceRaf=0, faceLastTs=0;
+var faceState="idle"; /* idle | loading | ready | error */
+var faceSeen=false, faceNow="", faceHoldSince=0, faceMatchedRound=-1, faceSmooth={};
+function faceStatusText(){
+  if(camState!=="on") return "카메라를 켜면 얼굴을 찾아 표정을 알아봐요.";
+  if(faceState==="loading") return "표정 찾는 친구를 불러오는 중이에요… 잠깐만 기다려요.";
+  if(faceState==="error") return "표정 인식을 불러오지 못했어요. 아래 카드를 눌러 놀 수 있어요.";
+  if(!faceSeen) return "얼굴을 찾는 중이에요. 카메라를 똑바로 봐 주세요.";
+  if(faceNow) return "얼굴을 찾았어요! 지금 표정은 “"+faceNow+"”예요.";
+  return "얼굴을 찾았어요! 표정을 지어 봐요.";
+}
+function setFaceStatus(){
+  var el=document.getElementById("face-status-text");
+  if(el){ var t=faceStatusText(); if(el.textContent!==t) el.textContent=t; }
+}
+function loadFaceModel(){
+  if(faceLandmarker) return Promise.resolve(faceLandmarker);
+  if(faceModelPromise) return faceModelPromise;
+  faceState="loading"; setFaceStatus();
+  faceModelPromise=import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs")
+    .then(function(vision){
+      return vision.FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+      ).then(function(fileset){
+        var opts={
+          baseOptions:{
+            modelAssetPath:"https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+            delegate:"GPU"
+          },
+          outputFaceBlendshapes:true,
+          runningMode:"VIDEO",
+          numFaces:1
+        };
+        return vision.FaceLandmarker.createFromOptions(fileset,opts)
+          .catch(function(){
+            opts.baseOptions.delegate="CPU";
+            return vision.FaceLandmarker.createFromOptions(fileset,opts);
+          });
+      });
+    })
+    .then(function(lm){ faceLandmarker=lm; faceState="ready"; setFaceStatus(); return lm; })
+    .catch(function(err){ faceState="error"; faceModelPromise=null; setFaceStatus(); throw err; });
+  return faceModelPromise;
+}
+function stopFaceDetection(){
+  if(faceRaf) cancelAnimationFrame(faceRaf);
+  faceRaf=0; faceSeen=false; faceNow=""; faceHoldSince=0; faceSmooth={};
+  var bar=document.getElementById("face-hold-bar"); if(bar) bar.style.width="0%";
+}
+function startFaceDetection(){
+  if(faceRaf || camState!=="on" || !game || game.key!=="face") return;
+  loadFaceModel().then(function(){
+    if(camState!=="on" || !game || game.key!=="face" || faceRaf) return;
+    faceLastTs=0;
+    var loop=function(now){
+      faceRaf=0;
+      if(camState!=="on" || !game || game.key!=="face" || game.finished) return;
+      var v=document.getElementById("cam-video");
+      if(v && v.readyState>=2 && v.videoWidth && faceLandmarker && now-faceLastTs>=66){
+        faceLastTs=now;
+        try{
+          var result=faceLandmarker.detectForVideo(v, now);
+          handleFaceResult(result, now);
+        }catch(e){ /* 한 프레임 실패는 건너뜁니다 */ }
+      }
+      faceRaf=requestAnimationFrame(loop);
+    };
+    faceRaf=requestAnimationFrame(loop);
+  }).catch(function(){ /* 상태 문구로 안내하고 카드 방식으로 대체 */ });
+}
+function blendScore(map,name){
+  var raw=map[name]||0;
+  var prev=(name in faceSmooth)?faceSmooth[name]:raw;
+  var next=prev+(raw-prev)*0.45;
+  faceSmooth[name]=next;
+  return next;
+}
+function classifyFace(categories){
+  var map={};
+  categories.forEach(function(c){ map[c.categoryName]=c.score; });
+  var g=function(n){ return blendScore(map,n); };
+  var avg=function(a,b){ return (g(a)+g(b))/2; };
+  var smile=avg("mouthSmileLeft","mouthSmileRight");
+  var frown=avg("mouthFrownLeft","mouthFrownRight");
+  var jaw=g("jawOpen");
+  var browDown=avg("browDownLeft","browDownRight");
+  var browUp=Math.max(g("browInnerUp"), avg("browOuterUpLeft","browOuterUpRight"));
+  var eyeWide=avg("eyeWideLeft","eyeWideRight");
+  var blinkL=g("eyeBlinkLeft"), blinkR=g("eyeBlinkRight");
+  var blink=(blinkL+blinkR)/2;
+  /* 한쪽 눈만 감으면 윙크 */
+  if(Math.max(blinkL,blinkR)>0.5 && Math.min(blinkL,blinkR)<0.38 && Math.abs(blinkL-blinkR)>0.28) return "윙크해요";
+  /* 두 눈을 꼭 감으면 졸려요 */
+  if(blink>0.52) return "졸려요";
+  /* 입을 벌리고 눈썹·눈이 커지면 놀랐어요 */
+  if((jaw>0.32 && (browUp>0.22 || eyeWide>0.28)) || jaw>0.55) return "놀랐어요";
+  /* 눈썹을 내리면 화났어요 */
+  if(browDown>0.32 && smile<0.38) return "화났어요";
+  /* 입꼬리를 내리면 슬퍼요 */
+  if((frown>0.22 && smile<0.32) || (frown>0.15 && g("browInnerUp")>0.3 && smile<0.3)) return "슬퍼요";
+  /* 활짝 웃으면 신나요 */
+  if(smile>0.34) return "신나요";
+  return "평온해요";
+}
+function handleFaceResult(result, now){
+  var shapes=result && result.faceBlendshapes && result.faceBlendshapes[0];
+  var bar=document.getElementById("face-hold-bar");
+  if(!shapes || !shapes.categories || !shapes.categories.length){
+    faceSeen=false; faceNow=""; faceHoldSince=0; faceSmooth={};
+    if(bar) bar.style.width="0%";
+    setFaceStatus();
+    return;
+  }
+  faceSeen=true;
+  faceNow=classifyFace(shapes.categories);
+  var target=game && game.data && game.data.rounds ? game.data.rounds[game.round] : null;
+  if(target && faceNow===target.n && faceMatchedRound!==game.round){
+    if(!faceHoldSince) faceHoldSince=now;
+    var held=now-faceHoldSince;
+    if(bar) bar.style.width=Math.min(100, held/9)+"%"; /* 900ms 유지하면 100% */
+    if(held>=900){
+      faceMatchedRound=game.round;
+      faceHoldSince=0;
+      if(bar) bar.style.width="100%";
+      goodNext(3);
+      return;
+    }
+  }else{
+    faceHoldSince=0;
+    if(bar) bar.style.width="0%";
+  }
+  setFaceStatus();
 }
 
 /* ---------- 마이크 (말하기 놀이에서 버튼을 눌렀을 때만) ---------- */
@@ -491,6 +634,7 @@ function render(){
     var v=document.getElementById("cam-video");
     if(v && v.srcObject!==camStream){ v.srcObject=camStream; var p=v.play(); if(p&&p.catch) p.catch(function(){}); }
   }
+  if(screen.name==="game" && game && game.key==="face" && camState==="on") startFaceDetection();
   if(screen.name==="game" && game && game.key==="drawing") initDrawing();
   if(screen.name==="game" && game && game.key==="starcatch") initStarCatch();
 }
@@ -758,7 +902,14 @@ function tryAgain(msg){
 }
 
 /* ---------- 놀이 데이터 ---------- */
-var FACES=[{e:"😀",n:"신나요"},{e:"😢",n:"슬퍼요"},{e:"😮",n:"놀랐어요"},{e:"😴",n:"졸려요"},{e:"😡",n:"화났어요"},{e:"🥰",n:"사랑해요"}];
+var FACES=[
+ {e:"😀",n:"신나요",hint:"입꼬리를 올려 활짝 웃어 봐요"},
+ {e:"😢",n:"슬퍼요",hint:"입꼬리를 내리고 눈썹 가운데를 올려 봐요"},
+ {e:"😮",n:"놀랐어요",hint:"눈을 크게 뜨고 입을 동그랗게 벌려 봐요"},
+ {e:"😴",n:"졸려요",hint:"두 눈을 꼭 감아 봐요"},
+ {e:"😡",n:"화났어요",hint:"눈썹을 가운데로 모아 내려 봐요"},
+ {e:"😉",n:"윙크해요",hint:"한쪽 눈만 찡긋 감아 봐요"}
+];
 var WORDS=[{e:"🍎",w:"사과"},{e:"🐶",w:"강아지"},{e:"🚗",w:"자동차"},{e:"🌻",w:"해바라기"},{e:"🐰",w:"토끼"},{e:"🍌",w:"바나나"}];
 var COLORS=[{n:"빨강",c:"#e23b2e",h:[345,15]},{n:"주황",c:"#f07d1a",h:[16,45]},{n:"노랑",c:"#f2c41c",h:[46,70]},{n:"초록",c:"#3da33d",h:[71,160]},{n:"파랑",c:"#2b6fd4",h:[161,260]},{n:"보라",c:"#8e4fc3",h:[261,344]}];
 var CLASSIFY=[{e:"🍎",n:"사과",b:"먹을 것"},{e:"🐶",n:"강아지",b:"동물"},{e:"🚗",n:"자동차",b:"탈것"},{e:"🍌",n:"바나나",b:"먹을 것"},{e:"🐱",n:"고양이",b:"동물"},{e:"🚌",n:"버스",b:"탈것"},{e:"🍓",n:"딸기",b:"먹을 것"},{e:"🐰",n:"토끼",b:"동물"},{e:"🚲",n:"자전거",b:"탈것"}];
@@ -780,7 +931,7 @@ var PATTERNS=[
 
 function initGameData(key){
   game.data={};
-  if(key==="face") game.data.rounds=shuffle(FACES).slice(0,3);
+  if(key==="face"){ game.data.rounds=shuffle(FACES).slice(0,3); faceMatchedRound=-1; faceHoldSince=0; }
   if(key==="finger") game.data.rounds=shuffle([1,2,3,4,5]).slice(0,3);
   if(key==="speak") game.data.rounds=shuffle(WORDS).slice(0,3);
   if(key==="color") game.data.rounds=shuffle(COLORS).slice(0,3);
@@ -826,7 +977,10 @@ function faceHTML(){
   var target=game.data.rounds[game.round];
   return playHeadHTML(3)+'<div class="stage"><div class="card prompt-card">'
     +'<div class="prompt-emoji" aria-hidden="true">'+target.e+'</div><div class="prompt-word">'+target.n+'</div>'
-    +'<p>이 표정을 똑같이 따라 해 봐요.<br>그다음 같은 표정 카드를 눌러요.</p>'
+    +'<p>이 표정을 똑같이 따라 해 봐요.<br>'+esc(target.hint||"")+'</p>'
+    +'<div class="face-status" role="status"><div class="now" id="face-status-text">'+esc(faceStatusText())+'</div>'
+    +'<div class="hold" aria-hidden="true"><div id="face-hold-bar"></div></div>'
+    +'<p class="hint">카메라를 켜면 얼굴을 찾아 표정을 알아봐요. 목표 표정을 잠깐 유지하면 자동으로 넘어가요.<br>인식이 어려우면 아래 같은 표정 카드를 눌러도 돼요.</p></div>'
     +'<div class="choices">'+game.data.choices.map(function(f){
         return choiceBtn("face-pick",f.n,'<span class="big-emoji" aria-hidden="true">'+f.e+'</span>'+f.n);
       }).join("")+'</div></div>'
