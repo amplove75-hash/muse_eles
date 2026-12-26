@@ -148,10 +148,17 @@ canvas.draw{width:100%;height:auto;border:2.5px solid var(--line);border-radius:
 "use strict";
 /* ============================================================
    초등학교 저학년 AI 놀이터 (깃허브용 단일 파일)
-   - 서버 없이 브라우저 안에서만 동작합니다.
-   - 반·학생·별 기록은 이 기기의 localStorage에만 저장됩니다.
+   - 아래 SUPABASE_URL과 SUPABASE_ANON_KEY를 채우면 데이터베이스에
+     반·학생·별 기록이 저장되어, 어느 기기에서든 별명과 반 비밀번호로
+     들어와 기록이 함께 쌓입니다. (설정 방법은 README.md 참고)
+   - 비워 두면 이 기기의 localStorage에만 저장되는 방식으로 동작합니다.
+   - anon 키는 공개 키라 여기에 넣어도 됩니다.
+     service_role 키는 절대 넣지 마세요.
    - 카메라 영상과 마이크 소리는 기기 밖으로 보내지 않습니다.
    ============================================================ */
+var SUPABASE_URL = "https://atjrcerjhzvqjlwfaugg.supabase.co";
+var SUPABASE_ANON_KEY = "sb_publishable_ZgMcmPbRP7eSD1jLEVCYhA_LrKqnBP7";
+var REMOTE = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
 var STORE_KEY = "ezer-ai-playground-v1";
 var SESSION_KEY = "ezer-ai-playground-session-v1";
 
@@ -237,7 +244,46 @@ function loadStore(){
   return {classes:[]};
 }
 function saveStore(){ try{ localStorage.setItem(STORE_KEY, JSON.stringify(store)); }catch(e){} }
-var store = loadStore();
+var store = loadStore(); /* 원격 모드에서는 서버에서 받은 반 스냅샷 캐시로 씁니다 */
+
+/* ---------- Supabase RPC (설정이 있을 때만 사용) ---------- */
+var busy = false;
+var teacherPwMemory = ""; /* 선생님 비밀번호는 메모리에만 둡니다(새로고침하면 다시 입력) */
+function rpc(name, args){
+  return fetch(SUPABASE_URL.replace(/\/+$/,"") + "/rest/v1/rpc/" + name, {
+    method: "POST",
+    headers: {
+      "apikey": SUPABASE_ANON_KEY,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(args || {})
+  }).then(function(res){
+    return res.json().catch(function(){ return null; }).then(function(data){
+      if(!res.ok){
+        var msg = (data && (data.message || data.hint)) || "데이터베이스 연결에 문제가 있어요. 잠시 뒤 다시 해 주세요.";
+        throw new Error(msg);
+      }
+      return data;
+    });
+  });
+}
+function applySnapshot(cls){
+  if(!cls || !cls.id) return null;
+  cls.students = cls.students || [];
+  cls.artworks = cls.artworks || [];
+  var found = false;
+  for(var i=0;i<store.classes.length;i++){
+    if(store.classes[i].id === cls.id){ store.classes[i] = cls; found = true; }
+  }
+  if(!found) store.classes.push(cls);
+  saveStore();
+  return cls;
+}
+function remoteFail(err){
+  notice = (err && err.message) ? err.message : "데이터베이스 연결에 문제가 있어요.";
+  chime("try");
+  render();
+}
 function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,8); }
 function findClass(id){ for(var i=0;i<store.classes.length;i++) if(store.classes[i].id===id) return store.classes[i]; return null; }
 function findStudent(cls,id){ if(!cls) return null; for(var i=0;i<cls.students.length;i++) if(cls.students[i].id===id) return cls.students[i]; return null; }
@@ -249,8 +295,10 @@ function pick(a){ return a[Math.floor(Math.random()*a.length)]; }
 var screen = {name:"entrance"};
 var session = null; /* {type:"student",classId,studentId} | {type:"teacher",classId} | {type:"preview"} */
 try{ var savedSession = JSON.parse(localStorage.getItem(SESSION_KEY)||"null"); if(savedSession && savedSession.type) session = savedSession; }catch(e){}
-if(session && session.type==="student" && !findStudent(findClass(session.classId), session.studentId)) session=null;
-if(session && session.type==="teacher" && !findClass(session.classId)) session=null;
+if(!REMOTE){
+  if(session && session.type==="student" && !findStudent(findClass(session.classId), session.studentId)) session=null;
+  if(session && session.type==="teacher" && !findClass(session.classId)) session=null;
+}
 if(session) screen = {name:"playground"};
 var bigText = false, soundOn = true;
 var notice = ""; /* 화면 위 안내 문구 */
@@ -415,7 +463,11 @@ function topbarHTML(){
 function footerHTML(){
   return '<footer class="footer"><p>배워서 남주자! · Ezer 코치의 AI 놀이터</p>'
     +'<p><button class="btn small sky" data-action="download">⬇ 깃허브용 파일 내려받기 (index.html)</button></p>'
-    +'<p class="hint">내려받은 파일을 깃허브 저장소에 올리면 카메라·마이크 확인 창이 정상적으로 떠요.<br>반·별 기록은 이 기기 브라우저에만 저장돼요. 다른 기기에서는 반을 다시 만들어 주세요.</p></footer>';
+    +'<p class="hint">내려받은 파일을 깃허브 저장소에 올리면 카메라·마이크 확인 창이 정상적으로 떠요.<br>'
+    +(REMOTE
+      ? '반·별 기록은 데이터베이스에 저장돼요. 어느 기기에서든 별명과 반 비밀번호로 들어올 수 있어요.'
+      : '반·별 기록은 이 기기 브라우저에만 저장돼요. 다른 기기에서는 반을 다시 만들어 주세요.')
+    +'</p></footer>';
 }
 function render(){
   var app=document.getElementById("app");
@@ -457,8 +509,8 @@ function entranceHTML(){
     +'<input type="tel" id="code" class="code-input" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="······">'
     +'<div id="entrance-error"></div>'
     +'<p style="margin-top:20px"><button class="btn primary big-btn" data-action="join" style="width:100%">들어가기</button></p>'
-    +(hasClass?'':'<p class="notice">아직 이 기기에 만들어진 반이 없어요. 선생님이 먼저 아래 <strong>선생님 방</strong>에서 반을 만들어 주세요.</p>')
-    +'<p class="hint">실명은 받지 않아요. 별명과 별 기록은 이 기기에만 저장돼요.</p></div>'
+    +((hasClass||REMOTE)?'':'<p class="notice">아직 이 기기에 만들어진 반이 없어요. 선생님이 먼저 아래 <strong>선생님 방</strong>에서 반을 만들어 주세요.</p>')
+    +'<p class="hint">실명은 받지 않아요. '+(REMOTE?'별명과 별 기록은 데이터베이스에 저장돼요.':'별명과 별 기록은 이 기기에만 저장돼요.')+'</p></div>'
     +'<div class="row" style="margin-top:18px"><button class="btn green" data-action="go-teacher">🏫 선생님이세요? 반 만들기</button>'
     +'<button class="btn sky" data-action="preview">👀 선생님 미리보기</button></div>'
     +'</div><div class="hero-art">'+heroArt()+'</div></section>';
@@ -470,6 +522,20 @@ function joinClass(){
   function fail(msg){ err.innerHTML='<div class="error" role="alert">'+esc(msg)+'</div>'; chime("try"); }
   if(!nick) return fail("별명을 써 주세요.");
   if(!/^\d{6}$/.test(code)) return fail("반 비밀번호는 숫자 6자리예요.");
+  if(REMOTE){
+    if(busy) return;
+    busy = true;
+    rpc("join_class", {p_student_code: code, p_nick: nick}).then(function(data){
+      busy = false;
+      var cls = applySnapshot(data && data.class);
+      if(!cls || !data.studentId) return fail("입장 정보를 받지 못했어요. 다시 해 주세요.");
+      setSession({type:"student", classId:cls.id, studentId:data.studentId, studentCode:code});
+      notice = nick + " 친구, 반가워요! 놀이를 골라 봐요.";
+      screen = {name:"playground"}; render(); window.scrollTo(0,0);
+      speak(nick + " 친구, 반가워요!");
+    }).catch(function(e){ busy = false; fail(e.message); });
+    return;
+  }
   var cls=null;
   for(var i=0;i<store.classes.length;i++) if(store.classes[i].studentCode===code) cls=store.classes[i];
   if(!cls) return fail("그 비밀번호의 반을 이 기기에서 찾을 수 없어요. 숫자를 다시 확인하거나 선생님께 물어봐요.");
@@ -489,6 +555,16 @@ function teacherHTML(){
   var cls=teacherClassId?findClass(teacherClassId):null;
   if(cls) return teacherManageHTML(cls);
   var list="";
+  if(REMOTE){
+    list='<div class="card" style="margin-top:22px"><h2>만들어 둔 반 열기</h2>'
+      +'<p class="hint">학생 비밀번호와 선생님 비밀번호를 넣으면 어느 기기에서든 반을 관리할 수 있어요.</p>'
+      +'<label class="field" for="teacher-student-code">학생 비밀번호 6자리</label>'
+      +'<input type="tel" id="teacher-student-code" class="code-input" inputmode="numeric" maxlength="6" autocomplete="off">'
+      +'<label class="field" for="teacher-pw">선생님 비밀번호 6자리</label>'
+      +'<input type="password" id="teacher-pw" class="code-input" inputmode="numeric" maxlength="6" autocomplete="off">'
+      +'<div id="teacher-error"></div>'
+      +'<p style="margin-top:18px"><button class="btn primary big-btn" data-action="teacher-open" style="width:100%">선생님 방 열기</button></p></div>';
+  }
   if(store.classes.length){
     list='<div class="card" style="margin-top:22px"><h2>만들어 둔 반 열기</h2><p class="hint">선생님 비밀번호 6자리를 넣으면 반을 관리할 수 있어요.</p>'
       + store.classes.map(function(c){
@@ -518,7 +594,9 @@ function teacherHTML(){
     +'<div id="create-error"></div>'
     +'<p style="margin-top:18px"><button class="btn primary big-btn" data-action="teacher-create" style="width:100%">반 만들기</button></p></div>'
     + list
-    +'<p class="notice">기록은 이 기기 브라우저에만 저장돼요. 학생 기기마다 반을 만들어야 하고, 브라우저 기록을 지우면 반도 사라져요. 수업용 간단한 비밀번호이니 중요한 비밀번호와 같게 만들지 마세요.</p>'
+    +'<p class="notice">'+(REMOTE
+      ? '기록은 데이터베이스에 저장돼요. 학생들은 어느 기기에서든 별명과 반 비밀번호로 들어올 수 있어요. 수업용 간단한 비밀번호이니 중요한 비밀번호와 같게 만들지 마세요.'
+      : '기록은 이 기기 브라우저에만 저장돼요. 학생 기기마다 반을 만들어야 하고, 브라우저 기록을 지우면 반도 사라져요. 수업용 간단한 비밀번호이니 중요한 비밀번호와 같게 만들지 마세요.')+'</p>'
     +'</section>';
 }
 function teacherManageHTML(cls){
@@ -553,7 +631,7 @@ function teacherManageHTML(cls){
       :'<p>승인을 기다리는 그림이 없어요. 그림 친구 놀이에서 그린 그림이 여기로 와요.</p>')
     +(approved.length?'<h3 style="margin-top:24px">승인된 작품</h3><div class="art-grid">'+approved.map(function(a){return artCard(a,false);}).join("")+'</div>':'')
     +'</div>'
-    +'<div class="card" style="margin-top:22px"><h2>반 지우기</h2><p>반과 학생 별 기록, 그림 작품이 이 기기에서 모두 사라져요.</p>'
+    +'<div class="card" style="margin-top:22px"><h2>반 지우기</h2><p>반과 학생 별 기록, 그림 작품이 '+(REMOTE?'데이터베이스에서':'이 기기에서')+' 모두 사라져요.</p>'
     +'<button class="btn danger" data-action="delete-class">이 반 지우기</button></div>'
     +'</section>';
 }
@@ -625,6 +703,13 @@ function finishGame(stars){
   runCleanups();
   var stu=currentStudent();
   if(stu){ stu.stars+=stars; stu.plays+=1; saveStore(); }
+  if(REMOTE && stu && session && session.studentCode){
+    rpc("add_stars", {
+      p_class_id: session.classId, p_student_id: session.studentId,
+      p_student_code: session.studentCode, p_game_key: game.key, p_stars: stars
+    }).then(function(cls){ applySnapshot(cls); render(); })
+      .catch(function(){ notice="별 기록을 데이터베이스에 저장하지 못했어요. 인터넷 연결을 확인해 주세요."; render(); });
+  }
   screen={name:"praise", stars:stars, key:game.key};
   chime("fanfare");
   render(); window.scrollTo(0,0);
@@ -1097,13 +1182,13 @@ document.addEventListener("click", function(ev){
   switch(action){
     case "toggle-big": bigText=!bigText; document.documentElement.classList.toggle("big",bigText); render(); break;
     case "toggle-sound": soundOn=!soundOn; if(!soundOn&&"speechSynthesis" in window) speechSynthesis.cancel(); render(); break;
-    case "go-playground": if(!session){ go("entrance"); } else go("playground"); break;
+    case "go-playground": if(!session){ go("entrance"); } else { go("playground"); refreshRemote(); } break;
     case "go-entrance": go("entrance"); break;
-    case "go-hall": go("hall"); break;
+    case "go-hall": go("hall"); refreshRemote(); break;
     case "go-teacher": go("teacher"); break;
     case "join": joinClass(); break;
     case "preview": setSession({type:"preview"}); notice="선생님 미리보기예요. 별은 기록되지 않아요."; screen={name:"playground"}; render(); window.scrollTo(0,0); break;
-    case "logout": runCleanups(); setSession(null); teacherClassId=null; go("entrance"); break;
+    case "logout": runCleanups(); setSession(null); teacherClassId=null; teacherPwMemory=""; go("entrance"); break;
     case "play": if(!session){ go("entrance"); break; } startGame(btn.dataset.key); break;
     case "read-aloud": if(game) speak(gameMeta(game.key).title+". "+gameMeta(game.key).desc); break;
     case "cam-on": startCamera(); break;
@@ -1127,6 +1212,22 @@ document.addEventListener("click", function(ev){
       var err=document.getElementById("create-error");
       if(!school){ err.innerHTML='<div class="error" role="alert">학교 이름을 써 주세요.</div>'; break; }
       if(!/^\d{6}$/.test(pw)){ err.innerHTML='<div class="error" role="alert">선생님 비밀번호는 숫자 6자리로 만들어 주세요.</div>'; break; }
+      if(REMOTE){
+        if(busy) break;
+        busy=true;
+        rpc("create_class",{p_school:school,p_grade:Number(grade),p_class_no:Number(classNo),p_teacher_pw:pw})
+          .then(function(data){
+            busy=false;
+            var cls=applySnapshot(data);
+            teacherPwMemory=pw;
+            teacherClassId=cls.id;
+            setSession({type:"teacher",classId:cls.id,studentCode:cls.studentCode});
+            notice="반이 만들어졌어요! 학생 비밀번호를 학생들에게 알려 주세요.";
+            render(); window.scrollTo(0,0);
+          })
+          .catch(function(e){ busy=false; err.innerHTML='<div class="error" role="alert">'+esc(e.message)+'</div>'; });
+        break;
+      }
       var code;
       do{ code=String(Math.floor(100000+Math.random()*900000)); }
       while(store.classes.some(function(c){return c.studentCode===code;}));
@@ -1138,6 +1239,27 @@ document.addEventListener("click", function(ev){
       break;
     }
     case "teacher-open": {
+      if(REMOTE){
+        var scode=document.getElementById("teacher-student-code").value.trim();
+        var tpw=document.getElementById("teacher-pw").value.trim();
+        var terr=document.getElementById("teacher-error");
+        if(!/^\d{6}$/.test(scode)||!/^\d{6}$/.test(tpw)){
+          terr.innerHTML='<div class="error" role="alert">비밀번호는 숫자 6자리씩 넣어 주세요.</div>'; break;
+        }
+        if(busy) break;
+        busy=true;
+        rpc("teacher_open",{p_student_code:scode,p_teacher_pw:tpw})
+          .then(function(data){
+            busy=false;
+            var cls=applySnapshot(data);
+            teacherPwMemory=tpw;
+            teacherClassId=cls.id;
+            setSession({type:"teacher",classId:cls.id,studentCode:scode});
+            render(); window.scrollTo(0,0);
+          })
+          .catch(function(e){ busy=false; terr.innerHTML='<div class="error" role="alert">'+esc(e.message)+'</div>'; chime("try"); });
+        break;
+      }
       var sel=document.getElementById("teacher-class-select").value;
       var pw2=document.getElementById("teacher-pw").value.trim();
       var target=findClass(sel);
@@ -1147,7 +1269,7 @@ document.addEventListener("click", function(ev){
       render(); window.scrollTo(0,0);
       break;
     }
-    case "teacher-lock": teacherClassId=null; render(); break;
+    case "teacher-lock": teacherClassId=null; teacherPwMemory=""; render(); break;
     case "teacher-play": screen={name:"playground"}; render(); window.scrollTo(0,0); break;
     case "copy-code": {
       var c1=findClass(teacherClassId); if(!c1) break;
@@ -1161,6 +1283,15 @@ document.addEventListener("click", function(ev){
       var c2=findClass(teacherClassId); if(!c2) break;
       modal={title:"새 학생 비밀번호를 만들까요?", body:"옛 비밀번호로는 학생들이 들어올 수 없게 돼요.", confirmLabel:"새 비밀번호 만들기",
         onConfirm:function(){
+          if(REMOTE){
+            rpc("teacher_new_code",{p_class_id:c2.id,p_teacher_pw:teacherPwMemory})
+              .then(function(data){
+                var cls=applySnapshot(data);
+                if(session&&session.type==="teacher") setSession({type:"teacher",classId:cls.id,studentCode:cls.studentCode});
+                notice="새 학생 비밀번호는 "+cls.studentCode+"예요."; render();
+              }).catch(remoteFail);
+            return;
+          }
           var code2;
           do{ code2=String(Math.floor(100000+Math.random()*900000)); }
           while(store.classes.some(function(c){return c.studentCode===code2;}));
@@ -1170,6 +1301,15 @@ document.addEventListener("click", function(ev){
     }
     case "toggle-door": {
       var c3=findClass(teacherClassId); if(!c3) break;
+      if(REMOTE){
+        rpc("teacher_set_door",{p_class_id:c3.id,p_teacher_pw:teacherPwMemory,p_student_code:c3.studentCode,p_open:!c3.open})
+          .then(function(data){
+            var cls=applySnapshot(data);
+            notice=cls.open?"반 문을 열었어요. 학생들이 들어올 수 있어요.":"반 문을 닫았어요.";
+            render();
+          }).catch(remoteFail);
+        break;
+      }
       c3.open=!c3.open; saveStore();
       notice=c3.open?"반 문을 열었어요. 학생들이 들어올 수 있어요.":"반 문을 닫았어요.";
       render(); break;
@@ -1178,13 +1318,30 @@ document.addEventListener("click", function(ev){
       var c4=findClass(teacherClassId); if(!c4) break;
       var stu=findStudent(c4, btn.dataset.id); if(!stu) break;
       modal={title:stu.nick+" 친구를 뺄까요?", body:"별 기록도 함께 사라져요.", confirmLabel:"학생 빼기",
-        onConfirm:function(){ c4.students=c4.students.filter(function(s){return s.id!==stu.id;}); saveStore(); notice=stu.nick+" 친구를 뺐어요."; render(); }};
+        onConfirm:function(){
+          if(REMOTE){
+            rpc("teacher_remove_student",{p_class_id:c4.id,p_teacher_pw:teacherPwMemory,p_student_code:c4.studentCode,p_student_id:stu.id})
+              .then(function(data){ applySnapshot(data); notice=stu.nick+" 친구를 뺐어요."; render(); })
+              .catch(remoteFail);
+            return;
+          }
+          c4.students=c4.students.filter(function(s){return s.id!==stu.id;}); saveStore(); notice=stu.nick+" 친구를 뺐어요."; render();
+        }};
       render(); break;
     }
     case "delete-class": {
       var c5=findClass(teacherClassId); if(!c5) break;
       modal={title:"이 반을 지울까요?", body:c5.school+" "+c5.grade+"학년 "+c5.classNo+"반의 학생 별 기록과 그림 작품이 모두 사라져요.", confirmLabel:"반 지우기",
         onConfirm:function(){
+          if(REMOTE){
+            rpc("teacher_delete_class",{p_class_id:c5.id,p_teacher_pw:teacherPwMemory})
+              .then(function(){
+                store.classes=store.classes.filter(function(c){return c.id!==c5.id;}); saveStore();
+                teacherClassId=null; teacherPwMemory=""; setSession(null);
+                notice="반을 지웠어요."; screen={name:"entrance"}; render(); window.scrollTo(0,0);
+              }).catch(remoteFail);
+            return;
+          }
           store.classes=store.classes.filter(function(c){return c.id!==c5.id;}); saveStore();
           teacherClassId=null; setSession(null); notice="반을 지웠어요."; screen={name:"entrance"}; render(); window.scrollTo(0,0);
         }};
@@ -1195,6 +1352,15 @@ document.addEventListener("click", function(ev){
       var artItem=null;
       c6.artworks.forEach(function(a){ if(a.id===btn.dataset.id) artItem=a; });
       if(!artItem) break;
+      if(REMOTE){
+        rpc("teacher_artwork",{p_class_id:c6.id,p_teacher_pw:teacherPwMemory,p_student_code:c6.studentCode,p_artwork_id:artItem.id,p_approve:action==="art-approve"})
+          .then(function(data){
+            applySnapshot(data);
+            notice=action==="art-approve"?artItem.nick+" 친구의 그림을 승인했어요. 갤러리에 올라가요.":"그림을 지웠어요.";
+            render();
+          }).catch(remoteFail);
+        break;
+      }
       if(action==="art-approve"){ artItem.status="approved"; notice=artItem.nick+" 친구의 그림을 승인했어요. 갤러리에 올라가요."; }
       else { c6.artworks=c6.artworks.filter(function(a){return a.id!==artItem.id;}); notice="그림을 지웠어요."; }
       saveStore(); render(); break;
@@ -1276,8 +1442,15 @@ document.addEventListener("click", function(ev){
         /* 갤러리용으로 작게 줄여 저장해요 */
         var small=document.createElement("canvas"); small.width=360; small.height=240;
         small.getContext("2d").drawImage(canvas2,0,0,360,240);
-        cls2.artworks.push({id:uid(), nick:stu2.nick, dataUrl:small.toDataURL("image/png"), status:"pending"});
-        saveStore();
+        var dataUrl=small.toDataURL("image/png");
+        if(REMOTE && session && session.studentCode){
+          rpc("submit_artwork",{p_class_id:session.classId,p_student_id:session.studentId,p_student_code:session.studentCode,p_data_url:dataUrl})
+            .then(function(cls){ applySnapshot(cls); })
+            .catch(function(){ notice="그림을 데이터베이스에 저장하지 못했어요. 인터넷 연결을 확인해 주세요."; render(); });
+        }else{
+          cls2.artworks.push({id:uid(), nick:stu2.nick, dataUrl:dataUrl, status:"pending"});
+          saveStore();
+        }
       }
       finishGame(3);
       break;
@@ -1312,6 +1485,20 @@ document.addEventListener("keydown", function(ev){
   }
 });
 
+/* ---------- 원격 새로고침 (명예의 전당·갤러리 최신 기록) ---------- */
+function refreshRemote(){
+  if(!REMOTE || !session) return;
+  if(session.type==="student" && session.studentCode){
+    rpc("refresh_class", {p_student_code: session.studentCode})
+      .then(function(cls){ applySnapshot(cls); render(); })
+      .catch(function(){});
+  } else if(session.type==="teacher" && teacherPwMemory && session.studentCode){
+    rpc("teacher_open", {p_student_code: session.studentCode, p_teacher_pw: teacherPwMemory})
+      .then(function(cls){ applySnapshot(cls); render(); })
+      .catch(function(){});
+  }
+}
+
 /* ---------- 깃허브용 파일 내려받기 ---------- */
 function downloadFile(){
   var clone=document.documentElement.cloneNode(true);
@@ -1331,6 +1518,7 @@ function downloadFile(){
 
 /* ---------- 시작 ---------- */
 render();
+refreshRemote();
 </script>
 </body>
 </html>
