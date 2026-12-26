@@ -139,9 +139,31 @@ canvas.draw{width:100%;height:auto;border:2.5px solid var(--line);border-radius:
   .brand{width:100%}
   .star-field{height:380px}
 }
+/* 색깔 찾기 박 터트리기 축하 */
+.gourd-burst{position:fixed;inset:0;z-index:90;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;background:rgba(255,247,232,.35)}
+.gourd-stage{position:relative;width:min(72vw,420px);height:min(72vw,420px)}
+.gourd-svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;filter:drop-shadow(0 10px 0 rgba(67,48,43,.18))}
+.gourd-half-left{transform-origin:50% 55%;animation:gourd-left 1.8s ease-out forwards}
+.gourd-half-right{transform-origin:50% 55%;animation:gourd-right 1.8s ease-out forwards}
+.gourd-crack{opacity:0;animation:gourd-crack 1.8s ease-out forwards}
+.gourd-piece{position:absolute;left:50%;top:52%;font-size:2rem;line-height:1;transform:translate(-50%,-50%);opacity:0;animation:gourd-fly 1.8s ease-out forwards}
+.gourd-piece.seed{width:18px;height:26px;border-radius:50% 50% 50% 50%/60% 60% 40% 40%;background:#fff3d6;border:3px solid var(--line)}
+.gourd-piece.confetti{width:16px;height:24px;border-radius:4px;border:2px solid rgba(67,48,43,.55)}
+.gourd-word{margin-top:-18px;font-size:clamp(2.6rem,9vw,4.6rem);font-weight:800;color:var(--accent);text-shadow:3px 3px 0 #fff,-2px -2px 0 #fff,2px -2px 0 #fff,-2px 2px 0 #fff;animation:gourd-word 1.8s ease-out forwards}
+.gourd-sub{font-size:1.35rem;font-weight:800;background:#fff;border:2.5px solid var(--line);border-radius:999px;padding:8px 20px;box-shadow:0 4px 0 rgba(67,48,43,.85);animation:gourd-word 1.8s ease-out forwards}
+@keyframes gourd-left{0%{transform:scale(.35) rotate(0)}18%{transform:scale(1.08) rotate(-3deg)}28%{transform:scale(1) rotate(2deg)}38%{transform:translate(0,0) rotate(0)}58%,100%{transform:translate(-92px,34px) rotate(-38deg)}}
+@keyframes gourd-right{0%{transform:scale(.35) rotate(0)}18%{transform:scale(1.08) rotate(3deg)}28%{transform:scale(1) rotate(-2deg)}38%{transform:translate(0,0) rotate(0)}58%,100%{transform:translate(92px,34px) rotate(38deg)}}
+@keyframes gourd-crack{0%,30%{opacity:0}38%,55%{opacity:1}70%,100%{opacity:0}}
+@keyframes gourd-fly{0%,36%{opacity:0;transform:translate(-50%,-50%) rotate(0) scale(.5)}45%{opacity:1}100%{opacity:0;transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) rotate(var(--rot)) scale(1.15)}}
+@keyframes gourd-word{0%,34%{opacity:0;transform:scale(.6)}48%{opacity:1;transform:scale(1.12)}58%,86%{opacity:1;transform:scale(1)}100%{opacity:0;transform:scale(1)}}
 @media (prefers-reduced-motion:reduce){
   .breathe,.choice.wrong{animation:none}
   *{transition:none!important}
+  .gourd-half-left{animation:none;transform:translate(-70px,24px) rotate(-28deg)}
+  .gourd-half-right{animation:none;transform:translate(70px,24px) rotate(28deg)}
+  .gourd-crack{animation:none;opacity:0}
+  .gourd-piece{animation:none;opacity:1;transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) rotate(var(--rot))}
+  .gourd-word,.gourd-sub{animation:none;opacity:1;transform:none}
 }
 </style>
 </head>
@@ -900,6 +922,66 @@ function goodNext(total, starsFn){
 function tryAgain(msg){
   game.feedback=msg||"아쉬워요. 한 번 더 해 봐요! 💪"; game.feedbackKind="try"; chime("try"); render();
 }
+/* 색깔 찾기: 맞히면 화면 가운데 박이 갈라지며 터져요 */
+function showGourdBurst(color){
+  var old=document.querySelector(".gourd-burst");
+  if(old) old.remove();
+  var colors=[color.c,"#f2b33d","#e2725b","#7fbf6a","#5b8db8","#f6a8c1"];
+  var pieces="";
+  for(var i=0;i<30;i++){
+    var angle=(Math.PI*2*i/30)+(i%3)*0.14;
+    var dist=130+(i%5)*34;
+    var dx=Math.round(Math.cos(angle)*dist);
+    var dy=Math.round(Math.sin(angle)*dist-36);
+    var rot=((i*47)%360-180)+"deg";
+    var style="--dx:"+dx+"px;--dy:"+dy+"px;--rot:"+rot+";animation-delay:"+(i%4)*0.03+"s";
+    if(i%3===0) pieces+='<span class="gourd-piece" style="'+style+'" aria-hidden="true">⭐</span>';
+    else if(i%3===1) pieces+='<span class="gourd-piece seed" style="'+style+'" aria-hidden="true"></span>';
+    else pieces+='<span class="gourd-piece confetti" style="'+style+';background:'+colors[i%colors.length]+'" aria-hidden="true"></span>';
+  }
+  var overlay=document.createElement("div");
+  overlay.className="gourd-burst";
+  overlay.setAttribute("role","status");
+  overlay.setAttribute("aria-live","polite");
+  overlay.setAttribute("aria-label","박 터트리기! "+color.n+" 색깔을 맞혔어요");
+  overlay.innerHTML='<div class="gourd-stage" aria-hidden="true">'
+    +'<svg class="gourd-svg" viewBox="0 0 320 320">'
+    +'<g class="gourd-half-left">'
+    +'<path d="M160 58 C118 58 96 92 104 122 C76 140 62 178 76 220 C92 268 124 292 160 292 L160 58 Z" fill="#f4c95d" stroke="#43302b" stroke-width="6" stroke-linejoin="round"/>'
+    +'<path d="M160 86 C132 92 120 108 126 128 C104 146 96 176 106 210 C116 244 136 262 160 266" fill="none" stroke="#d99a35" stroke-width="7" stroke-linecap="round"/>'
+    +'<path d="M160 58 C146 38 150 24 168 14 C150 10 132 22 132 42 C132 54 144 62 160 58 Z" fill="#7fbf6a" stroke="#43302b" stroke-width="5" stroke-linejoin="round"/>'
+    +'</g>'
+    +'<g class="gourd-half-right">'
+    +'<path d="M160 58 C202 58 224 92 216 122 C244 140 258 178 244 220 C228 268 196 292 160 292 L160 58 Z" fill="#f7d47c" stroke="#43302b" stroke-width="6" stroke-linejoin="round"/>'
+    +'<path d="M160 86 C188 92 200 108 194 128 C216 146 224 176 214 210 C204 244 184 262 160 266" fill="none" stroke="#d99a35" stroke-width="7" stroke-linecap="round"/>'
+    +'<path d="M160 58 C174 38 170 24 152 14 C170 10 188 22 188 42 C188 54 176 62 160 58 Z" fill="#93cc7c" stroke="#43302b" stroke-width="5" stroke-linejoin="round"/>'
+    +'</g>'
+    +'<path class="gourd-crack" d="M160 62 L146 104 L172 132 L148 168 L174 202 L154 242 L166 288" fill="none" stroke="#fff7e8" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>'
+    +'</svg>'+pieces+'</div>'
+    +'<div class="gourd-word" aria-hidden="true">박 터트리기!</div>'
+    +'<div class="gourd-sub" aria-hidden="true">'+esc(color.n)+' 색깔 맞혔어요 🎉</div>';
+  document.body.appendChild(overlay);
+  setTimeout(function(){ if(overlay.parentNode) overlay.remove(); },1850);
+}
+function colorGood(){
+  if(!game || game.finished || game.data.celebrating) return;
+  game.data.celebrating=true;
+  var target=game.data.rounds[game.round];
+  game.score++;
+  game.feedback="박 터트리기! "+target.n+" 색깔을 맞혔어요! 🎉";
+  game.feedbackKind="good";
+  chime("good");
+  speak("박 터트리기! "+target.n+" 색깔을 맞혔어요!");
+  render();
+  showGourdBurst(target);
+  setTimeout(function(){
+    if(!game || game.finished) return;
+    game.data.celebrating=false;
+    game.round++; game.feedback="";
+    if(game.round>=3) finishGame(3);
+    else { nextRound(); render(); }
+  },1850);
+}
 
 /* ---------- 놀이 데이터 ---------- */
 var FACES=[
@@ -1532,14 +1614,14 @@ document.addEventListener("click", function(ev){
     case "speak-listen": speak(game.data.rounds[game.round].w); break;
     case "speak-done": stopMic(); goodNext(3); break;
     case "color-pick":
-      if(value===game.data.rounds[game.round].n) goodNext(3);
+      if(value===game.data.rounds[game.round].n) colorGood();
       else tryAgain("그 색이 아니에요. "+game.data.rounds[game.round].n+" 색을 찾아봐요!");
       break;
     case "color-check": {
       if(camState!=="on"){ tryAgain("먼저 큰 “카메라 켜기” 버튼을 눌러 주세요. 손가락으로 색깔을 골라도 돼요!"); break; }
       var sampled=sampleCameraColor();
       if(!sampled){ tryAgain("카메라 화면을 읽지 못했어요. 손가락으로 색깔을 골라 봐요!"); break; }
-      if(sampled.name===game.data.rounds[game.round].n) goodNext(3);
+      if(sampled.name===game.data.rounds[game.round].n) colorGood();
       else tryAgain("카메라 가운데는 "+sampled.name+"으로 보여요. "+game.data.rounds[game.round].n+" 물건을 가운데에 보여 줘요!");
       break;
     }
